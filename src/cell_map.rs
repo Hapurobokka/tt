@@ -17,7 +17,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::ops::Add;
 
-use MapEvent::{CommandFocus, Quit, StatusMessage};
+use MapEvent::{Quit, RequestInput, StatusMessage};
 use State::{Active, Normal};
 use serde::{Deserialize, Serialize};
 
@@ -134,7 +134,7 @@ pub struct Token {
 
 pub enum MapEvent {
     Quit,
-    CommandFocus,
+    RequestInput,
     StatusMessage(String, Color),
 }
 
@@ -271,12 +271,13 @@ impl CellMap {
             cells,
             tokens,
         };
-        let j = serde_json::to_string(&ms).wrap_err("Failed to serialize map")?;
-        let mut f = File::create(&filename).wrap_err("Failed to open file 'test.json'")?;
+        let j = serde_json::to_string(&ms)?;
+        let mut f = File::create(&filename).wrap_err(format!("Failed to open '{filename}'"))?;
         f.write(j.as_bytes())
-            .wrap_err("Failed to write to file 'test.json'")?;
+            .wrap_err(format!("Failed to write to '{filename}'"))?;
+        let msg = format!("Succesfully written to '{filename}'");
         self.filename = Some(filename);
-        Ok(String::from("Succesfully written to 'test.json'"))
+        Ok(msg)
     }
 
     pub fn load_map(&mut self, filename: String) -> Result<()> {
@@ -343,6 +344,22 @@ impl CellMap {
         self.filename = Some(filename);
 
         Ok(())
+    }
+
+    pub fn handle_command(&mut self, raw: &str) -> MapEvent {
+        let cmd = raw.trim_start_matches(':').trim();
+        match cmd.split(' ').collect::<Vec<&str>>()[..] {
+            ["w", filename] => match self.save_map(format!("{filename}.json")) {
+                Ok(msg) => StatusMessage(msg, Color::Green),
+                Err(err) => StatusMessage(err.to_string(), Color::Red),
+            },
+            ["e", filename] => match self.load_map(format!("{filename}.json")) {
+                Ok(()) => StatusMessage(format!("Loaded '{filename}.json'"), Color::Green),
+                Err(err) => StatusMessage(err.to_string(), Color::Red),
+            },
+            ["q"] => Quit,
+            _ => StatusMessage(format!("Unknown command: {cmd}"), Color::Red),
+        }
     }
 
     fn delete(&mut self) {
@@ -686,23 +703,30 @@ impl CellMap {
     }
 
     fn handle_global_commands(&mut self, key_event: KeyEvent) -> Option<MapEvent> {
+        if self.state != Normal {
+            return None;
+        }
+
         match key_event.code {
             KeyCode::Char('q') => Some(Quit),
-            KeyCode::Char(':') => Some(CommandFocus),
-            KeyCode::Char('s') => match self.save_map("test.json".to_string()) {
-                Ok(_) => Some(StatusMessage(
-                    "Map saved correctly :3".to_string(),
-                    Color::Green,
-                )),
-                Err(err) => Some(StatusMessage(err.to_string(), Color::Red)),
-            },
-            KeyCode::Char('L') => match self.load_map("test.json".to_string()) {
-                Ok(()) => Some(StatusMessage(
-                    "Map loaded correctly :3".to_string(),
-                    Color::Green,
-                )),
-                Err(err) => Some(StatusMessage(err.to_string(), Color::Red)),
-            },
+            KeyCode::Char(':') => Some(RequestInput),
+            KeyCode::Char('s') => {
+                if let Some(f) = &self.filename {
+                    match self.save_map(f.clone()) {
+                        Ok(_) => Some(StatusMessage(
+                            "Map saved correctly :3".to_string(),
+                            Color::Green,
+                        )),
+                        Err(err) => Some(StatusMessage(err.to_string(), Color::Red)),
+                    }
+                } else {
+                    Some(StatusMessage(
+                        "The map has not been saved!".to_string(),
+                        Color::Red,
+                    ))
+                }
+            }
+
             _ => None,
         }
     }

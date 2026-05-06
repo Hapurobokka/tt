@@ -64,20 +64,25 @@ impl App {
         frame.render_widget(&self.minibuffer, layout[1]);
     }
 
-    const fn handle_minibuffer_events(&mut self, ev: &MiniBufferEvent) {
+    fn handle_minibuffer_events(&mut self, ev: MiniBufferEvent) {
         match ev {
-            MiniBufferEvent::UnfocusMB => {
+            MiniBufferEvent::Unfocus => {
                 self.cell_map.set_mode(cell_map::State::Normal);
                 self.focus = Focus::Map;
             }
-            _ => todo!(),
+            MiniBufferEvent::RawInput(cmd) => {
+                self.cell_map.set_mode(cell_map::State::Normal);
+                self.focus = Focus::Map;
+                let ev = self.cell_map.handle_command(&cmd);
+                self.handle_map_event(&ev);
+            }
         }
     }
 
     fn handle_map_event(&mut self, ev: &MapEvent) {
         match ev {
             MapEvent::Quit => self.exit = true,
-            MapEvent::CommandFocus => {
+            MapEvent::RequestInput => {
                 self.cell_map
                     .set_mode(cell_map::State::Active(Mode::Prompt));
                 self.minibuffer.on_enter();
@@ -98,7 +103,7 @@ impl App {
             }
             Focus::MiniBuffer => {
                 if let Some(ev) = self.minibuffer.handle_events(key_event) {
-                    self.handle_minibuffer_events(&ev);
+                    self.handle_minibuffer_events(ev);
                 }
             }
         }

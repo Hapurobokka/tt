@@ -1,11 +1,10 @@
-use MiniBufferEvent::{LoadMap, SaveMap, UnfocusMB};
+use MiniBufferEvent::{RawInput, Unfocus};
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{buffer::Buffer, layout::Rect, style::Color, text::Line, widgets::Widget};
 
 pub enum MiniBufferEvent {
-    UnfocusMB,
-    SaveMap(String),
-    LoadMap(String),
+    Unfocus,
+    RawInput(String),
 }
 
 pub struct MiniBuffer {
@@ -32,19 +31,11 @@ impl MiniBuffer {
         self.color = color;
     }
 
-    fn process_command(cmd: &str) -> Option<MiniBufferEvent> {
-        match cmd.split(' ').collect::<Vec<&str>>()[..] {
-            ["w", filename] => Some(SaveMap(filename.to_string())),
-            ["e", filename] => Some(LoadMap(filename.to_string())),
-            [] | [_] | [_, _, _, ..] | [&_, _] => None,
-        }
-    }
-
     pub fn handle_events(&mut self, key_event: KeyEvent) -> Option<MiniBufferEvent> {
         match key_event.code {
             KeyCode::Esc => {
                 self.text.clear();
-                Some(UnfocusMB)
+                Some(Unfocus)
             }
             KeyCode::Backspace => {
                 let _ = self.text.pop();
@@ -54,7 +45,7 @@ impl MiniBuffer {
                 self.text.push(c);
                 None
             }
-            KeyCode::Enter => Self::process_command(&self.text),
+            KeyCode::Enter => Some(RawInput(self.text.clone())),
             _ => None,
         }
     }

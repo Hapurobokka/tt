@@ -29,6 +29,7 @@
             evcxr
             irust
             bacon
+            rusty-man
           ];
 
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
