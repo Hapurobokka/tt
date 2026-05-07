@@ -32,8 +32,6 @@ const PALETTE: [Color; 8] = [
     Color::Gray,
 ];
 
-const TERRAIN: [char; 8] = ['.', '#', '|', '"', '-', '+', '<', '>'];
-
 // MAN, THIS REDERING SHIT IS SO HARD
 const WIDTH: u16 = 200;
 const HEIGHT: u16 = 100;
@@ -54,6 +52,7 @@ pub enum Mode {
     PlacingToken { character: Option<char> },
     MovingToken(Token, Position),
     Prompt,
+    ChoosingChar,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -70,13 +69,13 @@ pub struct CellMap {
     overlay: HashMap<Position, Cell>,
     bg_color_i: usize,
     fg_color_i: usize,
-    char_i: usize,
+    curr_char: char,
     state: State,
     tokens: HashMap<Position, Vec<Token>>,
     brush: Brush,
     offset: Position,
     visible: (u16, u16),
-    pub filename: Option<String>,
+    filename: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -209,7 +208,7 @@ impl CellMap {
             tokens: HashMap::new(),
             bg_color_i: 0,
             fg_color_i: 0,
-            char_i: 0,
+            curr_char: '.',
             state: Normal,
             brush: Brush::BgColor(Color::White),
             filename: None,
@@ -338,7 +337,7 @@ impl CellMap {
         self.overlay = HashMap::new();
         self.bg_color_i = 0;
         self.fg_color_i = 0;
-        self.char_i = 0;
+        self.curr_char = '.';
         self.state = Normal;
         self.brush = Brush::BgColor(Color::White);
         self.filename = Some(filename);
@@ -533,7 +532,7 @@ impl CellMap {
                     );
                     self.cursor.stay_here();
                 }
-                Mode::PlacingToken { character: None } | Mode::Prompt => {}
+                Mode::PlacingToken { character: None } | Mode::Prompt | Mode::ChoosingChar => {}
             }
         }
         self.overlay.clear();
@@ -554,10 +553,7 @@ impl CellMap {
     const fn change_brush(&mut self, choice: char) {
         let i = (choice as usize) - ('1' as usize);
         self.brush = match self.brush {
-            Brush::Char(_) => {
-                self.char_i = i;
-                Brush::Char(TERRAIN[self.char_i])
-            }
+            Brush::Char(c) => Brush::Char(c),
             Brush::BgColor(_) => {
                 self.bg_color_i = i;
                 Brush::BgColor(PALETTE[self.bg_color_i])
@@ -579,17 +575,23 @@ impl CellMap {
         self.state = state;
     }
 
-    fn handle_token_placement(&mut self, key_event: KeyEvent) -> bool {
+    fn handle_char_request(&mut self, key_event: KeyEvent) -> bool {
         if let KeyCode::Char(c) = key_event.code
-            && self.state == Active(Mode::PlacingToken { character: None })
             && !key_event.modifiers.contains(KeyModifiers::CONTROL)
         {
-            if c != ' ' {
-                self.state = Active(Mode::PlacingToken { character: Some(c) });
-                self.cursor.fg_color = PALETTE[self.fg_color_i];
-                self.cursor.character = c;
+            if self.state == Active(Mode::PlacingToken { character: None }) {
+                if c != ' ' {
+                    self.state = Active(Mode::PlacingToken { character: Some(c) });
+                    self.cursor.fg_color = PALETTE[self.fg_color_i];
+                    self.cursor.character = c;
+                    return true;
+                }
+            } else if self.state == Active(Mode::ChoosingChar) && c != ' ' {
+                self.curr_char = c;
+                self.state = Normal;
+                self.brush = Brush::Char(self.curr_char);
+                return true;
             }
-            return true;
         }
         false
     }
@@ -613,11 +615,11 @@ impl CellMap {
         match key_event.code {
             KeyCode::Tab => match self.brush {
                 Brush::BgColor(_) => self.brush = Brush::FgColor(PALETTE[self.fg_color_i]),
-                Brush::FgColor(_) => self.brush = Brush::Char(TERRAIN[self.char_i]),
+                Brush::FgColor(_) => self.brush = Brush::Char(self.curr_char),
                 Brush::Char(_) => self.brush = Brush::BgColor(PALETTE[self.bg_color_i]),
             },
             KeyCode::BackTab => match self.brush {
-                Brush::BgColor(_) => self.brush = Brush::Char(TERRAIN[self.char_i]),
+                Brush::BgColor(_) => self.brush = Brush::Char(self.curr_char),
                 Brush::FgColor(_) => self.brush = Brush::BgColor(PALETTE[self.bg_color_i]),
                 Brush::Char(_) => self.brush = Brush::FgColor(PALETTE[self.fg_color_i]),
             },
@@ -697,6 +699,12 @@ impl CellMap {
                     self.cursor.fg_color = t.fg_color;
                 }
             }
+            KeyCode::Char('c') => {
+                if self.state == Normal {
+                    self.cursor.save_position();
+                    self.state = Active(Mode::ChoosingChar);
+                }
+            }
             _ => return false,
         }
         true
@@ -732,7 +740,7 @@ impl CellMap {
     }
 
     pub fn handle_events(&mut self, key_event: KeyEvent) -> Option<MapEvent> {
-        if self.handle_token_placement(key_event) {
+        if self.handle_char_request(key_event) {
             return None;
         }
 
@@ -787,7 +795,7 @@ impl CellMap {
             Active(Mode::DeletingTerrain | Mode::DeletingRect { anchor: _ }) => "DELETING",
             Normal => "EXPLORING",
             Active(Mode::MovingToken(..)) => "MOVING",
-            Active(Mode::PlacingToken { character: None }) => "PLACING (waiting...)",
+            Active(Mode::PlacingToken { character: None } | Mode::ChoosingChar) => "WAITING...",
             Active(Mode::PlacingToken { character: Some(_) }) => "PLACING (be nice!)",
             Active(Mode::Prompt) => "PROMPTING...",
         }
@@ -799,7 +807,7 @@ impl CellMap {
             Active(Mode::DeletingTerrain | Mode::DeletingRect { anchor: _ }) => Color::Red,
             Normal => Color::White,
             Active(Mode::MovingToken(..)) => Color::Yellow,
-            Active(Mode::PlacingToken { character: _ }) => Color::Cyan,
+            Active(Mode::PlacingToken { character: _ } | Mode::ChoosingChar) => Color::Cyan,
             Active(Mode::Prompt) => Color::Green,
         }
     }
