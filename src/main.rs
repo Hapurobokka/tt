@@ -10,6 +10,7 @@ use crossterm::event::{self, Event, KeyEvent, KeyEventKind};
 use ratatui::{
     DefaultTerminal, Frame,
     layout::{Constraint, Layout},
+    style::Color,
 };
 
 use crate::{
@@ -30,13 +31,24 @@ struct App {
 }
 
 impl App {
-    fn build() -> Self {
-        Self {
+    fn build(filename: Option<String>) -> Self {
+        let mut app = Self {
             exit: false,
             cell_map: CellMap::build(),
             minibuffer: MiniBuffer::new(),
             focus: Focus::Map,
+        };
+
+        if let Some(f) = filename {
+            match app.cell_map.load_map(f) {
+                Ok(()) => app
+                    .minibuffer
+                    .set_text("Map loaded correctly :3".to_string(), Color::Green),
+                Err(err) => app.minibuffer.set_text(err.to_string(), Color::Red),
+            }
         }
+
+        app
     }
     /// # Errors
     ///
@@ -122,6 +134,7 @@ impl App {
 
 fn main() -> Result<()> {
     color_eyre::install()?;
-    let mut app = App::build();
+    let filename = std::env::args().nth(1);
+    let mut app = App::build(filename);
     Ok(ratatui::run(|terminal| app.run(terminal))?)
 }

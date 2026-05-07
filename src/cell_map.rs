@@ -847,8 +847,9 @@ impl Widget for &CellMap {
 
         let title = Line::from(vec![
             self.get_mode_prompt().into(),
-            " ".into(),
+            " [".into(),
             self.filename.as_ref().map_or("Untitled", |f| f).into(),
+            "]".into(),
         ]);
 
         let current_color = Line::from(format!("COLOR: {:?}", self.brush,));
