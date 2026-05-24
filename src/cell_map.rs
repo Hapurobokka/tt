@@ -39,8 +39,7 @@ const HEIGHT: u16 = 100;
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum Brush {
     BgColor(Color),
-    FgColor(Color),
-    Char(char),
+    CharWithColor(char, Color),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -62,9 +61,20 @@ pub enum State {
 }
 
 #[derive(Debug)]
-pub struct CellMap {
+struct Viewport {
+    /// Size of the map
     size: (u16, u16),
+    /// Size of the visible window to the map
+    visible: (u16, u16),
+    /// The cursor
     cursor: Cursor,
+    /// The offset from the upper corner of the map to the start of the visible window
+    offset: Position,
+}
+
+#[derive(Debug)]
+pub struct CellMap {
+    viewport: Viewport,
     cells: Vec<Vec<Cell>>,
     overlay: HashMap<Position, Cell>,
     bg_color_i: usize,
@@ -73,8 +83,6 @@ pub struct CellMap {
     state: State,
     tokens: HashMap<Position, Vec<Token>>,
     brush: Brush,
-    offset: Position,
-    visible: (u16, u16),
     filename: Option<String>,
 }
 
@@ -194,15 +202,17 @@ impl CellMap {
         }
 
         Self {
-            size: (WIDTH, HEIGHT),
-            cursor: Cursor {
-                pos: Position { x: 1, y: 1 },
-                prev_position: Position { x: 1, y: 1 },
-                character: '@',
-                fg_color: Color::Yellow,
+            viewport: Viewport {
+                size: (WIDTH, HEIGHT),
+                cursor: Cursor {
+                    pos: Position { x: 1, y: 1 },
+                    prev_position: Position { x: 1, y: 1 },
+                    character: '@',
+                    fg_color: Color::Yellow,
+                },
+                offset: Position { x: 0, y: 0 },
+                visible: (0, 0),
             },
-            offset: Position { x: 0, y: 0 },
-            visible: (0, 0),
             cells,
             overlay: HashMap::new(),
             tokens: HashMap::new(),
@@ -217,7 +227,9 @@ impl CellMap {
 
     pub fn update(&mut self) {
         match self.state {
-            Active(Mode::Drawing) => self.paint(self.brush, self.cursor.pos + self.offset),
+            Active(Mode::Drawing) => {
+                self.paint(self.brush, self.viewport.cursor.pos + self.viewport.offset)
+            }
             Active(Mode::DeletingTerrain) => self.delete(),
             Active(Mode::Rectangle { anchor: a }) => {
                 self.paint_rec(self.brush, a);
@@ -239,7 +251,7 @@ impl CellMap {
                     (*c != Cell::default()).then_some(CellRepr {
                         position: Position {
                             // we trust this won't go wrong
-                            // but we'll now if it does
+                            // but we'll know if it does
                             #[allow(clippy::cast_possible_truncation)]
                             x: i as u16,
                             #[allow(clippy::cast_possible_truncation)]
@@ -266,7 +278,7 @@ impl CellMap {
             .collect();
 
         let ms = MapState {
-            size: self.size,
+            size: self.viewport.size,
             cells,
             tokens,
         };
@@ -323,8 +335,8 @@ impl CellMap {
             });
         }
 
-        self.size = repr.size;
-        self.cursor = Cursor {
+        self.viewport.size = repr.size;
+        self.viewport.cursor = Cursor {
             pos: Position { x: 1, y: 1 },
             prev_position: Position { x: 1, y: 1 },
             character: '@',
@@ -332,8 +344,8 @@ impl CellMap {
         };
         self.cells = cells;
         self.tokens = tokens;
-        self.offset = Position { x: 0, y: 0 };
-        self.visible = (0, 0);
+        self.viewport.offset = Position { x: 0, y: 0 };
+        self.viewport.visible = (0, 0);
         self.overlay = HashMap::new();
         self.bg_color_i = 0;
         self.fg_color_i = 0;
@@ -362,19 +374,17 @@ impl CellMap {
     }
 
     fn delete(&mut self) {
-        let pos = self.cursor.pos + self.offset;
+        let pos = self.viewport.cursor.pos + self.viewport.offset;
         match self.brush {
             Brush::BgColor(_) => self.paint(Brush::BgColor(Color::Black), pos),
-            Brush::FgColor(_) => self.paint(Brush::FgColor(Color::White), pos),
-            Brush::Char(_) => self.paint(Brush::Char(' '), pos),
+            Brush::CharWithColor(_, _) => self.paint(Brush::CharWithColor(' ', Color::White), pos),
         }
     }
 
     fn delete_rect(&mut self, anchor: Position) {
         let b = match self.brush {
             Brush::BgColor(_) => Brush::BgColor(Color::Black),
-            Brush::FgColor(_) => Brush::FgColor(Color::White),
-            Brush::Char(_) => Brush::Char(' '),
+            Brush::CharWithColor(_, _) => Brush::CharWithColor(' ', Color::White),
         };
         self.paint_rec(b, anchor);
     }
@@ -396,19 +406,11 @@ impl CellMap {
                 };
                 self.overlay.insert(Position { x, y }, cell);
             }
-            Brush::Char(ch) => {
+            Brush::CharWithColor(ch, color) => {
                 let cell = Cell {
                     bg_color: curr_cell.bg_color,
-                    fg_color: curr_cell.fg_color,
+                    fg_color: color,
                     character: ch,
-                };
-                self.overlay.insert(Position { x, y }, cell);
-            }
-            Brush::FgColor(c) => {
-                let cell = Cell {
-                    bg_color: curr_cell.bg_color,
-                    fg_color: c,
-                    character: curr_cell.character,
                 };
                 self.overlay.insert(Position { x, y }, cell);
             }
@@ -421,7 +423,7 @@ impl CellMap {
 
         // TODO not sold on this yet
         self.overlay.clear();
-        let second = self.cursor.pos + self.offset;
+        let second = self.viewport.cursor.pos + self.viewport.offset;
 
         let dx = second.x.cast_signed() - anchor.x.cast_signed();
         let dy = second.y.cast_signed() - anchor.y.cast_signed();
@@ -445,57 +447,57 @@ impl CellMap {
     fn token_at(&self) -> Option<Position> {
         if self
             .tokens
-            .get(&(self.cursor.pos + self.offset))?
+            .get(&(self.viewport.cursor.pos + self.viewport.offset))?
             .last()
             .is_some()
         {
-            Some(self.cursor.pos + self.offset)
+            Some(self.viewport.cursor.pos + self.viewport.offset)
         } else {
             None
         }
     }
 
     const fn move_cursor(&mut self, dx: i16, dy: i16) {
-        if self.visible.0 == 0 || self.visible.1 == 0 {
+        if self.viewport.visible.0 == 0 || self.viewport.visible.1 == 0 {
             return;
         }
 
-        let new_x = (self.cursor.pos.x.cast_signed() + dx).cast_unsigned();
-        let new_y = (self.cursor.pos.y.cast_signed() + dy).cast_unsigned();
+        let new_x = (self.viewport.cursor.pos.x.cast_signed() + dx).cast_unsigned();
+        let new_y = (self.viewport.cursor.pos.y.cast_signed() + dy).cast_unsigned();
 
-        let max_x = if self.visible.0 < self.size.0 {
-            self.visible.0
+        let max_x = if self.viewport.visible.0 < self.viewport.size.0 {
+            self.viewport.visible.0
         } else {
-            self.size.0 - self.offset.x
+            self.viewport.size.0 - self.viewport.offset.x
         };
-        let max_y = if self.visible.1 < self.size.1 {
-            self.visible.1
+        let max_y = if self.viewport.visible.1 < self.viewport.size.1 {
+            self.viewport.visible.1
         } else {
-            self.size.1 - self.offset.y
+            self.viewport.size.1 - self.viewport.offset.y
         };
 
         if new_x > max_x {
-            if self.offset.x + self.visible.0 < self.size.0 {
-                self.offset.x += 1;
+            if self.viewport.offset.x + self.viewport.visible.0 < self.viewport.size.0 {
+                self.viewport.offset.x += 1;
             }
         } else if new_x == 0 {
-            if self.offset.x > 0 {
-                self.offset.x -= 1;
+            if self.viewport.offset.x > 0 {
+                self.viewport.offset.x -= 1;
             }
         } else {
-            self.cursor.pos.x = new_x;
+            self.viewport.cursor.pos.x = new_x;
         }
 
         if new_y > max_y {
-            if self.offset.y + self.visible.1 < self.size.1 {
-                self.offset.y += 1;
+            if self.viewport.offset.y + self.viewport.visible.1 < self.viewport.size.1 {
+                self.viewport.offset.y += 1;
             }
         } else if new_y == 0 {
-            if self.offset.y > 0 {
-                self.offset.y -= 1;
+            if self.viewport.offset.y > 0 {
+                self.viewport.offset.y -= 1;
             }
         } else {
-            self.cursor.pos.y = new_y;
+            self.viewport.cursor.pos.y = new_y;
         }
     }
 
@@ -519,8 +521,11 @@ impl CellMap {
                     self.merge_overlay();
                 }
                 Mode::MovingToken(t, _) => {
-                    self.push_token_to_cell(t.clone(), self.cursor.pos + self.offset);
-                    self.cursor.stay_here();
+                    self.push_token_to_cell(
+                        t.clone(),
+                        self.viewport.cursor.pos + self.viewport.offset,
+                    );
+                    self.viewport.cursor.stay_here();
                 }
                 Mode::PlacingToken { character: Some(c) } => {
                     self.push_token_to_cell(
@@ -528,9 +533,9 @@ impl CellMap {
                             character: *c,
                             fg_color: PALETTE[self.fg_color_i],
                         },
-                        self.cursor.pos + self.offset,
+                        self.viewport.cursor.pos + self.viewport.offset,
                     );
-                    self.cursor.stay_here();
+                    self.viewport.cursor.stay_here();
                 }
                 Mode::PlacingToken { character: None } | Mode::Prompt | Mode::ChoosingChar => {}
             }
@@ -545,30 +550,39 @@ impl CellMap {
         }
         if self.state != Normal {
             self.overlay.clear();
-            self.cursor.reset_cursor();
+            self.viewport.cursor.reset_cursor();
             self.state = Normal;
         }
     }
 
-    const fn change_brush(&mut self, choice: char) {
+    const fn change_color(&mut self, choice: char) {
         let i = (choice as usize) - ('1' as usize);
         self.brush = match self.brush {
-            Brush::Char(c) => Brush::Char(c),
             Brush::BgColor(_) => {
                 self.bg_color_i = i;
                 Brush::BgColor(PALETTE[self.bg_color_i])
             }
-            Brush::FgColor(_) => {
+            Brush::CharWithColor(char, _) => {
                 self.fg_color_i = i;
-                Brush::FgColor(PALETTE[self.fg_color_i])
+                Brush::CharWithColor(char, PALETTE[self.fg_color_i])
             }
         };
     }
 
     pub fn set_visible(&mut self, area: Rect) {
-        self.visible = (area.width.saturating_sub(2), area.height.saturating_sub(2));
-        self.cursor.pos.x = self.cursor.pos.x.clamp(1, self.visible.0.max(1));
-        self.cursor.pos.y = self.cursor.pos.y.clamp(1, self.visible.1.max(1));
+        self.viewport.visible = (area.width.saturating_sub(2), area.height.saturating_sub(2));
+        self.viewport.cursor.pos.x = self
+            .viewport
+            .cursor
+            .pos
+            .x
+            .clamp(1, self.viewport.visible.0.max(1));
+        self.viewport.cursor.pos.y = self
+            .viewport
+            .cursor
+            .pos
+            .y
+            .clamp(1, self.viewport.visible.1.max(1));
     }
 
     pub const fn set_mode(&mut self, state: State) {
@@ -582,14 +596,14 @@ impl CellMap {
             if self.state == Active(Mode::PlacingToken { character: None }) {
                 if c != ' ' {
                     self.state = Active(Mode::PlacingToken { character: Some(c) });
-                    self.cursor.fg_color = PALETTE[self.fg_color_i];
-                    self.cursor.character = c;
+                    self.viewport.cursor.fg_color = PALETTE[self.fg_color_i];
+                    self.viewport.cursor.character = c;
                     return true;
                 }
             } else if self.state == Active(Mode::ChoosingChar) && c != ' ' {
                 self.curr_char = c;
                 self.state = Normal;
-                self.brush = Brush::Char(self.curr_char);
+                self.brush = Brush::CharWithColor(self.curr_char, PALETTE[self.fg_color_i]);
                 return true;
             }
         }
@@ -614,16 +628,12 @@ impl CellMap {
     const fn handle_brush_selection(&mut self, key_event: KeyEvent) -> bool {
         match key_event.code {
             KeyCode::Tab => match self.brush {
-                Brush::BgColor(_) => self.brush = Brush::FgColor(PALETTE[self.fg_color_i]),
-                Brush::FgColor(_) => self.brush = Brush::Char(self.curr_char),
-                Brush::Char(_) => self.brush = Brush::BgColor(PALETTE[self.bg_color_i]),
+                Brush::BgColor(_) => {
+                    self.brush = Brush::CharWithColor(self.curr_char, PALETTE[self.fg_color_i])
+                }
+                Brush::CharWithColor(_, _) => self.brush = Brush::BgColor(PALETTE[self.bg_color_i]),
             },
-            KeyCode::BackTab => match self.brush {
-                Brush::BgColor(_) => self.brush = Brush::Char(self.curr_char),
-                Brush::FgColor(_) => self.brush = Brush::BgColor(PALETTE[self.bg_color_i]),
-                Brush::Char(_) => self.brush = Brush::FgColor(PALETTE[self.fg_color_i]),
-            },
-            KeyCode::Char(c @ '1'..='8') => self.change_brush(c),
+            KeyCode::Char(c @ '1'..='8') => self.change_color(c),
             _ => return false,
         }
         true
@@ -637,7 +647,7 @@ impl CellMap {
                 if self.state == Active(Mode::Drawing) {
                     self.commit();
                 } else if self.state == Normal {
-                    self.cursor.save_position();
+                    self.viewport.cursor.save_position();
                     self.state = Active(Mode::Drawing);
                 }
             }
@@ -645,13 +655,13 @@ impl CellMap {
                 if let Active(Mode::Rectangle { anchor: _ }) = self.state {
                     self.commit();
                 } else if self.state == Normal {
-                    self.cursor.save_position();
+                    self.viewport.cursor.save_position();
                     self.state = Active(Mode::Rectangle {
-                        anchor: self.cursor.pos + self.offset,
+                        anchor: self.viewport.cursor.pos + self.viewport.offset,
                     });
                 }
             }
-            KeyCode::Char('x') if key_event.modifiers == KeyModifiers::CONTROL => {
+            KeyCode::Char('x') if key_event.modifiers == KeyModifiers::ALT => {
                 if let Some(i) = self.token_at()
                     && let Some(v) = self.tokens.get_mut(&i)
                     && self.state == Normal
@@ -663,7 +673,7 @@ impl CellMap {
                 if self.state == Active(Mode::DeletingTerrain) {
                     self.commit();
                 } else if self.state == Normal {
-                    self.cursor.save_position();
+                    self.viewport.cursor.save_position();
                     self.state = Active(Mode::DeletingTerrain);
                 }
             }
@@ -671,9 +681,9 @@ impl CellMap {
                 if let Active(Mode::DeletingRect { anchor: _ }) = self.state {
                     self.commit();
                 } else if self.state == Normal {
-                    self.cursor.save_position();
+                    self.viewport.cursor.save_position();
                     self.state = Active(Mode::DeletingRect {
-                        anchor: self.cursor.pos + self.offset,
+                        anchor: self.viewport.cursor.pos + self.viewport.offset,
                     });
                 }
             }
@@ -681,7 +691,7 @@ impl CellMap {
                 if let Active(Mode::PlacingToken { character: _ }) = self.state {
                     self.commit();
                 } else if self.state == Normal {
-                    self.cursor.save_position();
+                    self.viewport.cursor.save_position();
                     self.state = Active(Mode::PlacingToken { character: None });
                 }
             }
@@ -693,15 +703,15 @@ impl CellMap {
                     && let Some(v) = self.tokens.get_mut(&origin)
                     && let Some(t) = v.pop()
                 {
-                    self.cursor.save_position();
+                    self.viewport.cursor.save_position();
                     self.state = Active(Mode::MovingToken(t.clone(), origin));
-                    self.cursor.character = t.character;
-                    self.cursor.fg_color = t.fg_color;
+                    self.viewport.cursor.character = t.character;
+                    self.viewport.cursor.fg_color = t.fg_color;
                 }
             }
             KeyCode::Char('c') => {
                 if self.state == Normal {
-                    self.cursor.save_position();
+                    self.viewport.cursor.save_position();
                     self.state = Active(Mode::ChoosingChar);
                 }
             }
@@ -760,12 +770,14 @@ impl CellMap {
     }
 
     fn draw_map(&self, area: Rect, buf: &mut Buffer) {
-        for x in 1..=self.visible.0 {
-            for y in 1..=self.visible.1 {
-                let map_x = self.offset.x + x;
-                let map_y = self.offset.y + y;
+        for x in 1..=self.viewport.visible.0 {
+            for y in 1..=self.viewport.visible.1 {
+                let map_x = self.viewport.offset.x + x;
+                let map_y = self.viewport.offset.y + y;
 
-                if !(1..=self.size.0).contains(&map_x) || !(1..=self.size.1).contains(&map_y) {
+                if !(1..=self.viewport.size.0).contains(&map_x)
+                    || !(1..=self.viewport.size.1).contains(&map_y)
+                {
                     continue;
                 }
 
@@ -827,20 +839,20 @@ impl Widget for &CellMap {
     fn render(self, area: Rect, buf: &mut Buffer) {
         self.draw_map(area, buf);
 
-        // TODO A way to implement key hints
+        // TODO A way to implement key  hints
         // let x = key_hints!(("x", "Borrar"), ("d", "Borrar token"));
 
         for (pos, tokens) in &self.tokens {
             if let Some(t) = tokens.last() {
-                if pos.x <= self.offset.x
-                    || pos.x > self.offset.x + self.visible.0
-                    || pos.y <= self.offset.y
-                    || pos.y > self.offset.y + self.visible.1
+                if pos.x <= self.viewport.offset.x
+                    || pos.x > self.viewport.offset.x + self.viewport.visible.0
+                    || pos.y <= self.viewport.offset.y
+                    || pos.y > self.viewport.offset.y + self.viewport.visible.1
                 {
                     continue;
                 }
-                let screen_x = area.x + pos.x - self.offset.x;
-                let screen_y = area.y + pos.y - self.offset.y;
+                let screen_x = area.x + pos.x - self.viewport.offset.x;
+                let screen_y = area.y + pos.y - self.viewport.offset.y;
                 buf[(screen_x, screen_y)]
                     .set_char(t.character)
                     .set_fg(t.fg_color)
@@ -848,9 +860,12 @@ impl Widget for &CellMap {
             }
         }
 
-        buf[(area.x + self.cursor.pos.x, area.y + self.cursor.pos.y)]
-            .set_char(self.cursor.character)
-            .set_fg(self.cursor.fg_color)
+        buf[(
+            area.x + self.viewport.cursor.pos.x,
+            area.y + self.viewport.cursor.pos.y,
+        )]
+            .set_char(self.viewport.cursor.character)
+            .set_fg(self.viewport.cursor.fg_color)
             .set_style(Modifier::BOLD);
 
         let title = Line::from(vec![

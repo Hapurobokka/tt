@@ -22,14 +22,13 @@
           buildInputs = with pkgs; [
             rustc
             cargo
-            rust-analyzer
             clippy
             rustfmt
             rustPlatform.rustLibSrc
-            evcxr
             irust
             bacon
             rusty-man
+            rust-analyzer
           ];
 
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
