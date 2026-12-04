@@ -50,11 +50,7 @@ impl App {
 
         app
     }
-    /// # Errors
-    ///
-    /// It will return an error if it fails to read the terminal's size
-    /// or if it cant draw itself in the buffer
-    /// or if can't read events from crossterm
+
     fn run(&mut self, terminal: &mut DefaultTerminal) -> io::Result<()> {
         while !self.exit {
             terminal.draw(|frame| self.draw(frame))?;
@@ -100,8 +96,8 @@ impl App {
                 self.minibuffer.on_enter();
                 self.focus = Focus::MiniBuffer;
             }
-            MapEvent::StatusMessage(msg, clr) => {
-                self.minibuffer.set_text(msg.clone(), *clr);
+            MapEvent::StatusMessage(msg, color) => {
+                self.minibuffer.set_text(msg.clone(), *color);
             }
         }
     }

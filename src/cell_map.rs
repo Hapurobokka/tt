@@ -2,7 +2,8 @@ use crate::color_serde;
 use color_eyre::eyre::{Context, Result};
 use crossterm::event::KeyModifiers;
 use crossterm::event::{KeyCode, KeyEvent};
-use ratatui::style::Modifier;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::Span;
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -40,6 +41,19 @@ const HEIGHT: u16 = 100;
 enum Brush {
     BgColor(Color),
     CharWithColor(char, Color),
+}
+
+impl From<Brush> for Span<'static> {
+    fn from(brush: Brush) -> Self {
+        match brush {
+            Brush::BgColor(color) => {
+                Span::styled(" ", Style::default().bg(color))
+            }
+            Brush::CharWithColor(ch, color) => {
+                Span::styled(ch.to_string(), Style::default().fg(color))
+            }
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -118,7 +132,6 @@ struct Cell {
     character: char,
 }
 
-// but it makes feel kinda dumb lol
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Position {
     x: u16,
@@ -163,17 +176,20 @@ impl Add for Position {
 }
 
 impl Cursor {
+    /// Takes the cursor back to the previous registered position
     const fn reset_cursor(&mut self) {
         self.pos = self.prev_position;
         self.fg_color = Color::Yellow;
         self.character = '@';
     }
 
+    /// Sets the cursor back to it's normal looks and keeps it in place
     const fn stay_here(&mut self) {
         self.fg_color = Color::Yellow;
         self.character = '@';
     }
 
+    /// Saves the current position
     const fn save_position(&mut self) {
         self.prev_position = self.pos;
     }
@@ -225,6 +241,7 @@ impl CellMap {
         }
     }
 
+    // This runs every frame
     pub fn update(&mut self) {
         match self.state {
             Active(Mode::Drawing) => {
@@ -825,22 +842,24 @@ impl CellMap {
     }
 }
 
-// macro_rules! key_hints {
-//     ($(($key:expr, $desc:expr)),+) => {
-//         Line::from(vec![
-//             $(
-//                 format!("[{}]: {} ", $key, $desc).into(),
-//             )+
-//         ])
-//     }
-// }
+macro_rules! key_hints {
+    ($(($key:expr, $desc:expr)),+) => {
+        Line::from(vec![
+            $(
+                format!("[{}]: {} ", $key, $desc).into(),
+            )+
+        ])
+    }
+}
 
 impl Widget for &CellMap {
     fn render(self, area: Rect, buf: &mut Buffer) {
         self.draw_map(area, buf);
 
-        // TODO A way to implement key  hints
-        // let x = key_hints!(("x", "Borrar"), ("d", "Borrar token"));
+        let key_hint = match self.state {
+            Active(_) => key_hints!(("SPC", "Commit")),
+            Normal => key_hints!(("x/X", "Delete"), ("d/D", "Draw"), ("q", "Quit")),
+        };
 
         for (pos, tokens) in &self.tokens {
             if let Some(t) = tokens.last() {
@@ -875,7 +894,12 @@ impl Widget for &CellMap {
             "]".into(),
         ]);
 
-        let current_color = Line::from(format!("COLOR: {:?}", self.brush,));
+        let current_color = Line::from(vec![
+            "COLOR: ".into(),
+            self.brush.into(),
+            " | ".into(),
+            key_hint.to_string().into()
+        ]);
 
         let block = Block::bordered()
             .title(title)
