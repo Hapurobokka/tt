@@ -6,7 +6,7 @@ use std::io;
 
 use color_eyre::eyre::Result;
 
-use crossterm::event::{self, Event, KeyEvent, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::{
     DefaultTerminal, Frame,
     layout::{Constraint, Layout},
@@ -75,13 +75,13 @@ impl App {
     fn handle_minibuffer_events(&mut self, ev: MiniBufferEvent) {
         match ev {
             MiniBufferEvent::Unfocus => {
-                self.cell_map.set_mode(cell_map::State::Normal);
+                self.cell_map.set_state(cell_map::State::Normal);
                 self.focus = Focus::Map;
             }
-            MiniBufferEvent::RawInput(cmd) => {
-                self.cell_map.set_mode(cell_map::State::Normal);
+            MiniBufferEvent::ProccesedInput(msg) => {
+                self.cell_map.set_state(cell_map::State::Normal);
                 self.focus = Focus::Map;
-                let ev = self.cell_map.handle_command(&cmd);
+                let ev = self.cell_map.handle_command(msg);
                 self.handle_map_event(&ev);
             }
         }
@@ -90,12 +90,6 @@ impl App {
     fn handle_map_event(&mut self, ev: &MapEvent) {
         match ev {
             MapEvent::Quit => self.exit = true,
-            MapEvent::RequestInput => {
-                self.cell_map
-                    .set_mode(cell_map::State::Active(Mode::Prompt));
-                self.minibuffer.on_enter();
-                self.focus = Focus::MiniBuffer;
-            }
             MapEvent::StatusMessage(msg, color) => {
                 self.minibuffer.set_text(msg.clone(), *color);
             }
@@ -117,10 +111,47 @@ impl App {
         }
     }
 
+    fn set_minubuffer_focus(&mut self) {
+        self.cell_map
+            .set_state(cell_map::State::Active(Mode::Prompt));
+        self.minibuffer.on_enter();
+        self.focus = Focus::MiniBuffer;
+    }
+
+    // we use this one to force cell_map to save
+    fn global_save(&mut self) {
+        if let Some(ref filename) = self.cell_map.get_filename() {
+            match self.cell_map.save_map(filename.clone()) {
+                Ok(_) => self
+                    .minibuffer
+                    .set_text("Map loaded correctly :3".to_string(), Color::Green),
+                Err(err) => self.minibuffer.set_text(err.to_string(), Color::Red),
+            }
+        } else {
+            self.minibuffer.set_text("No file has been set!".to_string(), Color::Red)
+        }
+    }
+
+    fn handle_global_keys(&mut self, key_event: KeyEvent) {
+        if self.cell_map.get_state() != cell_map::State::Normal {
+            return;
+        }
+
+        match key_event.code {
+            KeyCode::Char('q') => self.exit = true,
+            KeyCode::Char(':') => self.set_minubuffer_focus(),
+            KeyCode::Char('s') => self.global_save(),
+            _ => panic!("That is NOT a global key"),
+        }
+    }
+
     fn handle_events(&mut self) -> io::Result<()> {
         match event::read()? {
             Event::Key(key_event) if key_event.kind == KeyEventKind::Press => {
-                self.handle_focus(key_event);
+                match key_event.code {
+                    KeyCode::Char('q' | ':' | 's') => self.handle_global_keys(key_event),
+                    _ => self.handle_focus(key_event),
+                }
             }
             _ => {}
         }

@@ -18,7 +18,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::ops::Add;
 
-use MapEvent::{Quit, RequestInput, StatusMessage};
+use MapEvent::{StatusMessage, Quit};
 use State::{Active, Normal};
 use serde::{Deserialize, Serialize};
 
@@ -46,9 +46,7 @@ enum Brush {
 impl From<Brush> for Span<'static> {
     fn from(brush: Brush) -> Self {
         match brush {
-            Brush::BgColor(color) => {
-                Span::styled(" ", Style::default().bg(color))
-            }
+            Brush::BgColor(color) => Span::styled(" ", Style::default().bg(color)),
             Brush::CharWithColor(ch, color) => {
                 Span::styled(ch.to_string(), Style::default().fg(color))
             }
@@ -56,7 +54,7 @@ impl From<Brush> for Span<'static> {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone)]
 pub enum Mode {
     Drawing,
     Rectangle { anchor: Position },
@@ -68,7 +66,7 @@ pub enum Mode {
     ChoosingChar,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone)]
 pub enum State {
     Normal,
     Active(Mode),
@@ -152,10 +150,18 @@ pub struct Token {
     fg_color: Color,
 }
 
+// We send this
 pub enum MapEvent {
     Quit,
-    RequestInput,
     StatusMessage(String, Color),
+}
+
+// We recieve this
+pub enum MapMessage {
+    Save(String),
+    Load(String),
+    Quit,
+    Error { msg: String },
 }
 
 impl fmt::Display for Token {
@@ -245,7 +251,7 @@ impl CellMap {
     pub fn update(&mut self) {
         match self.state {
             Active(Mode::Drawing) => {
-                self.paint(self.brush, self.viewport.cursor.pos + self.viewport.offset)
+                self.paint(self.brush, self.viewport.cursor.pos + self.viewport.offset);
             }
             Active(Mode::DeletingTerrain) => self.delete(),
             Active(Mode::Rectangle { anchor: a }) => {
@@ -374,19 +380,18 @@ impl CellMap {
         Ok(())
     }
 
-    pub fn handle_command(&mut self, raw: &str) -> MapEvent {
-        let cmd = raw.trim_start_matches(':').trim();
-        match cmd.split(' ').collect::<Vec<&str>>()[..] {
-            ["w", filename] => match self.save_map(format!("{filename}.json")) {
+    pub fn handle_command(&mut self, message: MapMessage) -> MapEvent {
+        match message {
+            MapMessage::Save(filename) => match self.save_map(format!("{filename}.json")) {
                 Ok(msg) => StatusMessage(msg, Color::Green),
                 Err(err) => StatusMessage(err.to_string(), Color::Red),
             },
-            ["e", filename] => match self.load_map(format!("{filename}.json")) {
+            MapMessage::Load(filename) => match self.load_map(format!("{filename}.json")) {
                 Ok(()) => StatusMessage(format!("Loaded '{filename}.json'"), Color::Green),
                 Err(err) => StatusMessage(err.to_string(), Color::Red),
             },
-            ["q"] => Quit,
-            _ => StatusMessage(format!("Unknown command: {cmd}"), Color::Red),
+            MapMessage::Quit => Quit,
+            MapMessage::Error { msg } => StatusMessage(msg, Color::Red),
         }
     }
 
@@ -602,8 +607,16 @@ impl CellMap {
             .clamp(1, self.viewport.visible.1.max(1));
     }
 
-    pub const fn set_mode(&mut self, state: State) {
+    pub const fn set_state(&mut self, state: State) {
         self.state = state;
+    }
+
+    pub fn get_state(&self) -> State {
+        self.state.clone()
+    }
+
+    pub fn get_filename(&self) -> Option<String> {
+        self.filename.clone()
     }
 
     fn handle_char_request(&mut self, key_event: KeyEvent) -> bool {
@@ -646,7 +659,7 @@ impl CellMap {
         match key_event.code {
             KeyCode::Tab => match self.brush {
                 Brush::BgColor(_) => {
-                    self.brush = Brush::CharWithColor(self.curr_char, PALETTE[self.fg_color_i])
+                    self.brush = Brush::CharWithColor(self.curr_char, PALETTE[self.fg_color_i]);
                 }
                 Brush::CharWithColor(_, _) => self.brush = Brush::BgColor(PALETTE[self.bg_color_i]),
             },
@@ -737,35 +750,6 @@ impl CellMap {
         true
     }
 
-    fn handle_global_commands(&mut self, key_event: KeyEvent) -> Option<MapEvent> {
-        if self.state != Normal {
-            return None;
-        }
-
-        match key_event.code {
-            KeyCode::Char('q') => Some(Quit),
-            KeyCode::Char(':') => Some(RequestInput),
-            KeyCode::Char('s') => {
-                if let Some(f) = &self.filename {
-                    match self.save_map(f.clone()) {
-                        Ok(_) => Some(StatusMessage(
-                            "Map saved correctly :3".to_string(),
-                            Color::Green,
-                        )),
-                        Err(err) => Some(StatusMessage(err.to_string(), Color::Red)),
-                    }
-                } else {
-                    Some(StatusMessage(
-                        "The map has not been saved!".to_string(),
-                        Color::Red,
-                    ))
-                }
-            }
-
-            _ => None,
-        }
-    }
-
     pub fn handle_events(&mut self, key_event: KeyEvent) -> Option<MapEvent> {
         if self.handle_char_request(key_event) {
             return None;
@@ -783,7 +767,7 @@ impl CellMap {
             return None;
         }
 
-        self.handle_global_commands(key_event)
+        None
     }
 
     fn draw_map(&self, area: Rect, buf: &mut Buffer) {
@@ -898,7 +882,7 @@ impl Widget for &CellMap {
             "COLOR: ".into(),
             self.brush.into(),
             " | ".into(),
-            key_hint.to_string().into()
+            key_hint.to_string().into(),
         ]);
 
         let block = Block::bordered()

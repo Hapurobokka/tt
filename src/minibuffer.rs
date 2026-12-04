@@ -1,15 +1,29 @@
-use MiniBufferEvent::{RawInput, Unfocus};
+use MiniBufferEvent::{ProccesedInput, Unfocus};
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{buffer::Buffer, layout::Rect, style::Color, text::Line, widgets::Widget};
 
+use crate::cell_map::MapMessage;
+
 pub enum MiniBufferEvent {
     Unfocus,
-    RawInput(String),
+    ProccesedInput(MapMessage),
 }
 
 pub struct MiniBuffer {
     pub text: String,
     color: Color,
+}
+
+fn send_message_to_map(cmd: &str) -> MapMessage {
+    let command = cmd.trim_start_matches(':').trim();
+    match command.split(' ').collect::<Vec<&str>>()[..] {
+        ["w", filename] => MapMessage::Save(filename.to_string()),
+        ["e", filename] => MapMessage::Load(filename.to_string()),
+        ["q"] => MapMessage::Quit,
+        _ => MapMessage::Error {
+            msg: format!("Unknown command: {cmd}"),
+        },
+    }
 }
 
 impl MiniBuffer {
@@ -45,7 +59,7 @@ impl MiniBuffer {
                 self.text.push(c);
                 None
             }
-            KeyCode::Enter => Some(RawInput(self.text.clone())),
+            KeyCode::Enter => Some(ProccesedInput(send_message_to_map(&self.text))),
             _ => None,
         }
     }
