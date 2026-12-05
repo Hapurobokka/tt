@@ -43,17 +43,6 @@ enum Brush {
     CharWithColor(char, Color),
 }
 
-impl From<Brush> for Span<'static> {
-    fn from(brush: Brush) -> Self {
-        match brush {
-            Brush::BgColor(color) => Span::styled(" ", Style::default().bg(color)),
-            Brush::CharWithColor(ch, color) => {
-                Span::styled(ch.to_string(), Style::default().fg(color))
-            }
-        }
-    }
-}
-
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum Mode {
     Drawing,
@@ -84,11 +73,13 @@ struct Viewport {
     offset: Position,
 }
 
+type Snapshot = HashMap<Position, Cell>;
+
 #[derive(Debug)]
 pub struct CellMap {
     viewport: Viewport,
     cells: Vec<Vec<Cell>>,
-    overlay: HashMap<Position, Cell>,
+    overlay: Snapshot,
     bg_color_i: usize,
     fg_color_i: usize,
     curr_char: char,
@@ -96,6 +87,8 @@ pub struct CellMap {
     tokens: HashMap<Position, Vec<Token>>,
     brush: Brush,
     filename: Option<String>,
+    curr_snapshot: Snapshot,
+    undo_stack: Vec<(Position, Snapshot)>
 }
 
 #[derive(Serialize, Deserialize)]
@@ -162,6 +155,17 @@ pub enum MapMessage {
     Load(String),
     Quit,
     Error { msg: String },
+}
+
+impl From<Brush> for Span<'static> {
+    fn from(brush: Brush) -> Self {
+        match brush {
+            Brush::BgColor(color) => Span::styled(" ", Style::default().bg(color)),
+            Brush::CharWithColor(ch, color) => {
+                Span::styled(ch.to_string(), Style::default().fg(color))
+            }
+        }
+    }
 }
 
 impl fmt::Display for Token {
@@ -244,6 +248,8 @@ impl CellMap {
             state: Normal,
             brush: Brush::BgColor(Color::White),
             filename: None,
+            curr_snapshot: HashMap::new(),
+            undo_stack: Vec::new()
         }
     }
 
@@ -288,7 +294,7 @@ impl CellMap {
             })
             .collect();
 
-        let tokens: Vec<TokenRepr> = self
+        let tokens = self
             .tokens
             .iter()
             .flat_map(|(pos, tokens)| {
@@ -380,7 +386,7 @@ impl CellMap {
         Ok(())
     }
 
-    pub fn handle_command(&mut self, message: MapMessage) -> MapEvent {
+    pub fn handle_message(&mut self, message: MapMessage) -> MapEvent {
         match message {
             MapMessage::Save(filename) => match self.save_map(format!("{filename}.json")) {
                 Ok(msg) => StatusMessage(msg, Color::Green),
@@ -427,6 +433,7 @@ impl CellMap {
                     character: curr_cell.character,
                 };
                 self.overlay.insert(Position { x, y }, cell);
+                self.curr_snapshot.insert(Position {x, y}, curr_cell);
             }
             Brush::CharWithColor(ch, color) => {
                 let cell = Cell {
@@ -435,6 +442,7 @@ impl CellMap {
                     character: ch,
                 };
                 self.overlay.insert(Position { x, y }, cell);
+                self.curr_snapshot.insert(Position {x, y}, curr_cell);
             }
         }
     }
@@ -541,6 +549,7 @@ impl CellMap {
                 | Mode::Rectangle { anchor: _ }
                 | Mode::DeletingRect { anchor: _ } => {
                     self.merge_overlay();
+                    self.undo_stack.push((self.viewport.cursor.prev_position, self.curr_snapshot.clone()));
                 }
                 Mode::MovingToken(t, _) => {
                     self.push_token_to_cell(
@@ -559,9 +568,10 @@ impl CellMap {
                     );
                     self.viewport.cursor.stay_here();
                 }
-                Mode::PlacingToken { character: None } | Mode::Prompt | Mode::ChoosingChar => {}
+                _ => {}
             }
         }
+        self.curr_snapshot.clear();
         self.overlay.clear();
         self.state = Normal;
     }
@@ -646,10 +656,6 @@ impl CellMap {
             KeyCode::Right | KeyCode::Char('l') => self.move_cursor(1, 0),
             KeyCode::Up | KeyCode::Char('k') => self.move_cursor(0, -1),
             KeyCode::Down | KeyCode::Char('j') => self.move_cursor(0, 1),
-            KeyCode::Char('y') => self.move_cursor(-1, -1),
-            KeyCode::Char('u') => self.move_cursor(1, -1),
-            KeyCode::Char('b') => self.move_cursor(-1, 1),
-            KeyCode::Char('n') => self.move_cursor(1, 1),
             _ => return false,
         }
         true
@@ -673,6 +679,14 @@ impl CellMap {
         match key_event.code {
             KeyCode::Esc => self.revert(),
             KeyCode::Char(' ') => self.commit(),
+            KeyCode::Char('u') => {
+                if let Some(snap) = self.undo_stack.pop() {
+                    self.overlay = snap.1;
+                    self.merge_overlay();
+                    self.viewport.cursor.pos = snap.0;
+                    self.overlay.clear();
+                }
+            },
             KeyCode::Char('d') => {
                 if self.state == Active(Mode::Drawing) {
                     self.commit();

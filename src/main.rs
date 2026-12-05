@@ -81,7 +81,7 @@ impl App {
             MiniBufferEvent::ProccesedInput(msg) => {
                 self.cell_map.set_state(cell_map::State::Normal);
                 self.focus = Focus::Map;
-                let ev = self.cell_map.handle_command(msg);
+                let ev = self.cell_map.handle_message(msg);
                 self.handle_map_event(&ev);
             }
         }
@@ -128,7 +128,7 @@ impl App {
                 Err(err) => self.minibuffer.set_text(err.to_string(), Color::Red),
             }
         } else {
-            self.minibuffer.set_text("No file has been set!".to_string(), Color::Red)
+            self.minibuffer.set_text("No file has been set!".to_string(), Color::Red);
         }
     }
 

@@ -24,6 +24,7 @@
             cargo
             clippy
             rustfmt
+            basilk
             rustPlatform.rustLibSrc
             irust
             bacon
@@ -33,6 +34,7 @@
 
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
           RUST_BACKTRACE = "full";
+          KANBAN_FILE = "boards.json";
         };
       }
     );
