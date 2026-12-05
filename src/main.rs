@@ -128,7 +128,8 @@ impl App {
                 Err(err) => self.minibuffer.set_text(err.to_string(), Color::Red),
             }
         } else {
-            self.minibuffer.set_text("No file has been set!".to_string(), Color::Red);
+            self.minibuffer
+                .set_text("No file has been set!".to_string(), Color::Red);
         }
     }
 

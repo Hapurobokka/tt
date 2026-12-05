@@ -18,7 +18,7 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::ops::Add;
 
-use MapEvent::{StatusMessage, Quit};
+use MapEvent::{Quit, StatusMessage};
 use State::{Active, Normal};
 use serde::{Deserialize, Serialize};
 
@@ -88,7 +88,7 @@ pub struct CellMap {
     brush: Brush,
     filename: Option<String>,
     curr_snapshot: Snapshot,
-    undo_stack: Vec<(Position, Snapshot)>
+    undo_stack: Vec<Action>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -155,6 +155,23 @@ pub enum MapMessage {
     Load(String),
     Quit,
     Error { msg: String },
+}
+
+#[derive(Debug)]
+enum Action {
+    Draw {
+        pos: Position,
+        prev: Snapshot,
+        after: Snapshot,
+    },
+    PlaceToken {
+        pos: Position,
+        token: Token,
+    },
+    RemoveToken {
+        pos: Position,
+        token: Token,
+    },
 }
 
 impl From<Brush> for Span<'static> {
@@ -249,7 +266,7 @@ impl CellMap {
             brush: Brush::BgColor(Color::White),
             filename: None,
             curr_snapshot: HashMap::new(),
-            undo_stack: Vec::new()
+            undo_stack: Vec::new(),
         }
     }
 
@@ -433,7 +450,7 @@ impl CellMap {
                     character: curr_cell.character,
                 };
                 self.overlay.insert(Position { x, y }, cell);
-                self.curr_snapshot.insert(Position {x, y}, curr_cell);
+                self.curr_snapshot.insert(Position { x, y }, curr_cell);
             }
             Brush::CharWithColor(ch, color) => {
                 let cell = Cell {
@@ -442,7 +459,7 @@ impl CellMap {
                     character: ch,
                 };
                 self.overlay.insert(Position { x, y }, cell);
-                self.curr_snapshot.insert(Position {x, y}, curr_cell);
+                self.curr_snapshot.insert(Position { x, y }, curr_cell);
             }
         }
     }
@@ -541,6 +558,12 @@ impl CellMap {
         self.tokens.entry(pos).or_default().push(t);
     }
 
+    const fn get_current_color(&self) -> Color {
+        match self.brush {
+            Brush::BgColor(color) | Brush::CharWithColor(_, color) => color,
+        }
+    }
+
     fn commit(&mut self) {
         if let State::Active(mode) = &self.state {
             match mode {
@@ -549,7 +572,11 @@ impl CellMap {
                 | Mode::Rectangle { anchor: _ }
                 | Mode::DeletingRect { anchor: _ } => {
                     self.merge_overlay();
-                    self.undo_stack.push((self.viewport.cursor.prev_position, self.curr_snapshot.clone()));
+                    self.undo_stack.push(Action::Draw {
+                        pos: self.viewport.cursor.prev_position,
+                        prev: self.curr_snapshot.clone(),
+                        after: self.overlay.clone(),
+                    });
                 }
                 Mode::MovingToken(t, _) => {
                     self.push_token_to_cell(
@@ -559,14 +586,14 @@ impl CellMap {
                     self.viewport.cursor.stay_here();
                 }
                 Mode::PlacingToken { character: Some(c) } => {
-                    self.push_token_to_cell(
-                        Token {
-                            character: *c,
-                            fg_color: PALETTE[self.fg_color_i],
-                        },
-                        self.viewport.cursor.pos + self.viewport.offset,
-                    );
+                    let token = Token {
+                        character: *c,
+                        fg_color: self.get_current_color(),
+                    };
+                    let pos = self.viewport.cursor.pos + self.viewport.offset;
+                    self.push_token_to_cell(token.clone(), pos);
                     self.viewport.cursor.stay_here();
+                    self.undo_stack.push(Action::PlaceToken { pos, token });
                 }
                 _ => {}
             }
@@ -636,7 +663,7 @@ impl CellMap {
             if self.state == Active(Mode::PlacingToken { character: None }) {
                 if c != ' ' {
                     self.state = Active(Mode::PlacingToken { character: Some(c) });
-                    self.viewport.cursor.fg_color = PALETTE[self.fg_color_i];
+                    self.viewport.cursor.fg_color = self.get_current_color();
                     self.viewport.cursor.character = c;
                     return true;
                 }
@@ -675,18 +702,36 @@ impl CellMap {
         true
     }
 
+    fn undo(&mut self) {
+        if let Some(snap) = self.undo_stack.pop() {
+            match snap {
+                Action::Draw { pos, prev, .. } => {
+                    self.overlay = prev;
+                    self.merge_overlay();
+                    self.viewport.cursor.pos = pos;
+                    self.overlay.clear();
+                }
+                Action::PlaceToken { pos, .. } => {
+                    if let Some(stack) = self.tokens.get_mut(&pos) {
+                        stack.pop();
+                        self.viewport.cursor.pos = pos;
+                    }
+                }
+                Action::RemoveToken { pos, token } => {
+                    if let Some(stack) = self.tokens.get_mut(&pos) {
+                        stack.push(token);
+                        self.viewport.cursor.pos = pos;
+                    }
+                }
+            }
+        }
+    }
+
     fn handle_mode_transitions(&mut self, key_event: KeyEvent) -> bool {
         match key_event.code {
             KeyCode::Esc => self.revert(),
             KeyCode::Char(' ') => self.commit(),
-            KeyCode::Char('u') => {
-                if let Some(snap) = self.undo_stack.pop() {
-                    self.overlay = snap.1;
-                    self.merge_overlay();
-                    self.viewport.cursor.pos = snap.0;
-                    self.overlay.clear();
-                }
-            },
+            KeyCode::Char('u') => self.undo(),
             KeyCode::Char('d') => {
                 if self.state == Active(Mode::Drawing) {
                     self.commit();
@@ -706,11 +751,12 @@ impl CellMap {
                 }
             }
             KeyCode::Char('x') if key_event.modifiers == KeyModifiers::ALT => {
-                if let Some(i) = self.token_at()
-                    && let Some(v) = self.tokens.get_mut(&i)
+                if let Some(pos) = self.token_at()
+                    && let Some(v) = self.tokens.get_mut(&pos)
                     && self.state == Normal
+                    && let Some(token) = v.pop()
                 {
-                    v.pop();
+                    self.undo_stack.push(Action::RemoveToken { pos, token });
                 }
             }
             KeyCode::Char('x') => {
@@ -856,7 +902,12 @@ impl Widget for &CellMap {
 
         let key_hint = match self.state {
             Active(_) => key_hints!(("SPC", "Commit")),
-            Normal => key_hints!(("x/X", "Delete"), ("d/D", "Draw"), ("q", "Quit")),
+            Normal => key_hints!(
+                ("x/X", "Delete"),
+                ("d/D", "Draw"),
+                ("q", "Quit"),
+                ("u", "Undo")
+            ),
         };
 
         for (pos, tokens) in &self.tokens {
