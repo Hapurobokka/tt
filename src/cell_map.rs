@@ -89,6 +89,7 @@ pub struct CellMap {
     filename: Option<String>,
     curr_snapshot: Snapshot,
     undo_stack: Vec<Action>,
+    redo_stack: Vec<Action>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -160,8 +161,9 @@ pub enum MapMessage {
 #[derive(Debug)]
 enum Action {
     Draw {
-        pos: Position,
+        prev_pos: Position,
         prev: Snapshot,
+        after_pos: Position,
         after: Snapshot,
     },
     PlaceToken {
@@ -267,6 +269,7 @@ impl CellMap {
             filename: None,
             curr_snapshot: HashMap::new(),
             undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         }
     }
 
@@ -437,6 +440,7 @@ impl CellMap {
     fn paint(&mut self, brush: Brush, pos: Position) {
         let x = pos.x - 1;
         let y = pos.y - 1;
+        let pos = Position { x, y };
         let curr_cell = self
             .overlay
             .get(&Position { x, y })
@@ -449,8 +453,8 @@ impl CellMap {
                     fg_color: curr_cell.fg_color,
                     character: curr_cell.character,
                 };
-                self.overlay.insert(Position { x, y }, cell);
-                self.curr_snapshot.insert(Position { x, y }, curr_cell);
+                self.overlay.insert(pos, cell);
+                self.curr_snapshot.entry(pos).or_insert(curr_cell);
             }
             Brush::CharWithColor(ch, color) => {
                 let cell = Cell {
@@ -458,8 +462,8 @@ impl CellMap {
                     fg_color: color,
                     character: ch,
                 };
-                self.overlay.insert(Position { x, y }, cell);
-                self.curr_snapshot.insert(Position { x, y }, curr_cell);
+                self.overlay.insert(pos, cell);
+                self.curr_snapshot.entry(pos).or_insert(curr_cell);
             }
         }
     }
@@ -573,8 +577,9 @@ impl CellMap {
                 | Mode::DeletingRect { anchor: _ } => {
                     self.merge_overlay();
                     self.undo_stack.push(Action::Draw {
-                        pos: self.viewport.cursor.prev_position,
+                        prev_pos: self.viewport.cursor.prev_position,
                         prev: self.curr_snapshot.clone(),
+                        after_pos: self.viewport.cursor.pos,
                         after: self.overlay.clone(),
                     });
                 }
@@ -600,6 +605,7 @@ impl CellMap {
         }
         self.curr_snapshot.clear();
         self.overlay.clear();
+        self.redo_stack.clear();
         self.state = Normal;
     }
 
@@ -611,6 +617,66 @@ impl CellMap {
             self.overlay.clear();
             self.viewport.cursor.reset_cursor();
             self.state = Normal;
+        }
+    }
+
+    fn undo(&mut self) {
+        if let Some(snap) = self.undo_stack.pop() {
+            match snap {
+                Action::Draw {
+                    prev_pos: pos,
+                    ref prev,
+                    ..
+                } => {
+                    self.overlay.clone_from(prev);
+                    self.merge_overlay();
+                    self.viewport.cursor.pos = pos;
+                    self.overlay.clear();
+                }
+                Action::PlaceToken { pos, .. } => {
+                    if let Some(stack) = self.tokens.get_mut(&pos) {
+                        stack.pop();
+                        self.viewport.cursor.pos = pos;
+                    }
+                }
+                Action::RemoveToken { pos, ref token, .. } => {
+                    if let Some(stack) = self.tokens.get_mut(&pos) {
+                        stack.push(token.clone());
+                        self.viewport.cursor.pos = pos;
+                    }
+                }
+            }
+            self.redo_stack.push(snap);
+        }
+    }
+
+    fn redo(&mut self) {
+        if let Some(snap) = self.redo_stack.pop() {
+            match snap {
+                Action::Draw {
+                    after_pos,
+                    ref after,
+                    ..
+                } => {
+                    self.overlay.clone_from(after);
+                    self.merge_overlay();
+                    self.viewport.cursor.pos = after_pos;
+                    self.overlay.clear();
+                }
+                Action::PlaceToken { pos, ref token, .. } => {
+                    if let Some(stack) = self.tokens.get_mut(&pos) {
+                        stack.push(token.clone());
+                        self.viewport.cursor.pos = pos;
+                    }
+                }
+                Action::RemoveToken { pos, .. } => {
+                    if let Some(stack) = self.tokens.get_mut(&pos) {
+                        stack.pop();
+                        self.viewport.cursor.pos = pos;
+                    }
+                }
+            }
+            self.undo_stack.push(snap);
         }
     }
 
@@ -702,36 +768,12 @@ impl CellMap {
         true
     }
 
-    fn undo(&mut self) {
-        if let Some(snap) = self.undo_stack.pop() {
-            match snap {
-                Action::Draw { pos, prev, .. } => {
-                    self.overlay = prev;
-                    self.merge_overlay();
-                    self.viewport.cursor.pos = pos;
-                    self.overlay.clear();
-                }
-                Action::PlaceToken { pos, .. } => {
-                    if let Some(stack) = self.tokens.get_mut(&pos) {
-                        stack.pop();
-                        self.viewport.cursor.pos = pos;
-                    }
-                }
-                Action::RemoveToken { pos, token } => {
-                    if let Some(stack) = self.tokens.get_mut(&pos) {
-                        stack.push(token);
-                        self.viewport.cursor.pos = pos;
-                    }
-                }
-            }
-        }
-    }
-
     fn handle_mode_transitions(&mut self, key_event: KeyEvent) -> bool {
         match key_event.code {
             KeyCode::Esc => self.revert(),
             KeyCode::Char(' ') => self.commit(),
             KeyCode::Char('u') => self.undo(),
+            KeyCode::Char('U') => self.redo(),
             KeyCode::Char('d') => {
                 if self.state == Active(Mode::Drawing) {
                     self.commit();
@@ -906,7 +948,8 @@ impl Widget for &CellMap {
                 ("x/X", "Delete"),
                 ("d/D", "Draw"),
                 ("q", "Quit"),
-                ("u", "Undo")
+                ("u", "Undo"),
+                ("U", "Redo")
             ),
         };
 
