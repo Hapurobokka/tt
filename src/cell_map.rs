@@ -205,7 +205,7 @@ impl Add for Position {
 }
 
 impl Cursor {
-    /// Takes the cursor back to the previous registered position
+    /// Takes the cursor back to the previous registered position and resets it's looks
     const fn reset_cursor(&mut self) {
         self.pos = self.prev_position;
         self.fg_color = Color::Yellow;
@@ -621,6 +621,10 @@ impl CellMap {
     }
 
     fn undo(&mut self) {
+        if self.state != Normal {
+            return;
+        }
+
         if let Some(snap) = self.undo_stack.pop() {
             match snap {
                 Action::Draw {
@@ -651,6 +655,10 @@ impl CellMap {
     }
 
     fn redo(&mut self) {
+        if self.state != Normal {
+            return;
+        }
+
         if let Some(snap) = self.redo_stack.pop() {
             match snap {
                 Action::Draw {
